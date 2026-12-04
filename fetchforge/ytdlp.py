@@ -453,6 +453,7 @@ async def _get_formats(url: str) -> dict:
 
     info = json.loads(stdout)
     formats = info.get("formats", [])
+    duration = info.get("duration") or 0
     video_formats = []
     audio_formats = []
 
@@ -475,6 +476,11 @@ async def _get_formats(url: str) -> dict:
                 label += f" ~{int(tbr)}k"
             if filesize:
                 label += f" ({filesize / 1024**3:.1f}GB)"
+            elif tbr and duration:
+                # HLS formats carry no size (#144); estimate it from the bitrate,
+                # as `yt-dlp -F` does. Label only: "filesize" below must stay 0,
+                # because it becomes expected_size and drives the 85% check.
+                label += f" (~{tbr * 1000 / 8 * duration / 1024**3:.1f}GB)"
             video_formats.append({
                 "id": fid, "ext": ext, "label": label,
                 "height": height or 0, "fps": fps or 0,
