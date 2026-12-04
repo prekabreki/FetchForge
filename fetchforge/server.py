@@ -339,16 +339,9 @@ async def video_info(url: str):
         "--no-download",
         *ytdlp.NODE_ARGS,
     ]
-    args += cookies.cookie_args()
-    args += ["--", url]
-
-    proc = await asyncio.create_subprocess_exec(
-        *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await proc.communicate()
-    if proc.returncode != 0:
+    # Cookie-free first, cookies only on a cookie wall (#145).
+    returncode, stdout, stderr = await ytdlp._run_probe(args, url)
+    if returncode != 0:
         err = stderr.decode(errors="replace")
         return JSONResponse({"error": err}, status_code=400)
 
