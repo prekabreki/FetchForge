@@ -4,7 +4,6 @@ yt-dlp drops every client that does not support cookies when it is given
 --cookies, including `visionos`, the only one serving YouTube's high-bitrate HLS
 formats. So each yt-dlp call runs cookie-free first and retries with cookies only
 when an ERROR line says YouTube wants a signed-in viewer."""
-import asyncio
 import inspect
 import json
 import shutil
