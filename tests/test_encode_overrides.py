@@ -173,7 +173,7 @@ class TestAutoPathUnchanged(unittest.TestCase):
 
     def test_new_keys_are_the_only_addition(self):
         got = _base()
-        self.assertEqual(set(got) - _FROZEN_KEYS, {"tune", "overrides"})
+        self.assertEqual(set(got) - _FROZEN_KEYS, {"tune", "overrides", "gop"})
 
     def test_no_overrides_reports_nothing_applied(self):
         self.assertEqual(_base()["overrides"], {})
@@ -427,6 +427,20 @@ class TestTuneOverride(unittest.TestCase):
         p = _base(height=1080, nvenc_tune="hq", tune_override="uhq")
         argv = encode.build_video_ffmpeg_args(Path("i.mkv"), Path("o.mp4"), p, "hq", "vp9")
         self.assertEqual(argv[argv.index("-tune") + 1], "uhq")
+
+    def test_hq_gets_a_one_second_gop_for_editing(self):
+        for fps, gop in ((60.0, "60"), (30.0, "30"), (59.94, "60"), (23.976, "24")):
+            p = _base(height=1080, fps=fps, nvenc_tune="hq")
+            argv = _argv(p, p["tune"])
+            self.assertEqual(argv[argv.index("-g") + 1], gop, fps)
+
+    def test_uhq_keeps_nvencs_default_gop(self):
+        p = _base(height=1080, fps=60.0, nvenc_tune="uhq")
+        self.assertNotIn("-g", _argv(p, p["tune"]))
+
+    def test_hq_with_unknown_fps_leaves_gop_to_nvenc(self):
+        p = _base(height=1080, fps=0, nvenc_tune="hq")
+        self.assertNotIn("-g", _argv(p, p["tune"]))
 
     def test_legacy_params_without_tune_still_honour_the_argument(self):
         legacy = {"cq": 24, "preset": "p2", "maxrate": "7M", "bufsize": "14M",

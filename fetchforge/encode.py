@@ -463,6 +463,10 @@ def calc_encode_params(
         "ten_bit": ten_bit,
         "bf": 3,
         "b_ref_mode": "middle",
+        # hq ("Great (Fast)") is the NLE-editing preset: a 1-second keyframe
+        # interval keeps scrubbing responsive in Resolve. NVENC's default is
+        # 250 frames (~4 s at 60 fps). 0 = leave NVENC's default (unknown fps).
+        "gop": max(0, round(fps or 0)) if nvenc_tune == "hq" else 0,
         # The tune the encode will actually use, after override + probe downgrade.
         "tune": nvenc_tune,
         # {name: {requested, applied, status}} for each override the user asked
@@ -514,6 +518,8 @@ def build_video_ffmpeg_args(input_file: Path, output_file: Path, params: dict,
         "-maxrate", params["maxrate"],
         "-bufsize", params["bufsize"],
         *(["-bf", str(params["bf"]), "-b_ref_mode", params["b_ref_mode"]] if effective_tune == "hq" else []),
+        # 1-second GOP for editing (hq only; uhq keeps NVENC's default).
+        *(["-g", str(params["gop"])] if effective_tune == "hq" and params.get("gop") else []),
         "-rc-lookahead", "16",
         # uhq enables AQ internally; explicit flags cause invalid param on SDK 12+.
         *(["-spatial-aq", "1", "-aq-strength", "8", "-temporal-aq", "1"] if effective_tune != "uhq" else []),
