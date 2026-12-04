@@ -164,64 +164,75 @@ async def fetch_item(item, emit, stopping, *, total, pipelined=False, job=None):
         "-o", "%(title)s{}.%(ext)s".format(sections.section_suffix(section)),
         *sections.section_ytdlp_args(section),
     ]
-    dl_args += cookies.cookie_args()
-    dl_args += ["--", url]
 
     cache_patterns = ytdlp._cache_snapshot_patterns(is_audio)
     pre_existing = {p for pat in cache_patterns for p in config.CACHE_DIR.glob(pat)}
     expected_dur = item.get("duration") or 0
     exp_bytes = 0 if section else int(item.get("expected_size") or 0)
 
-    proc = await asyncio.create_subprocess_exec(
-        *dl_args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    if job is not None:
-        job.downloader = proc
-    output_paths = set()
+    # Cookie-free first; cookies only if YouTube refuses a signed-out viewer (#145).
+    attempts = ytdlp._cookie_attempts()
+    for attempt, cookie_extra in enumerate(attempts):
+        proc = await asyncio.create_subprocess_exec(
+            *dl_args, *cookie_extra, "--", url,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        if job is not None:
+            job.downloader = proc
+        output_paths = set()
+        cookie_wall = False
 
-    try:
-        async for raw in proc.stdout:
-            if stopping():
-                proc.terminate()
-                break
-            line = raw.decode(errors="replace").rstrip()
-            _cw = cookies._maybe_flag_stale_cookies(line)
-            if _cw:
-                await emit(events._ev_cookie_warning(_cw))
-            m = re.search(
-                r"\[download\]\s+([\d.]+)%\s+of\s+(\S+)\s+at\s+(.+?)\s+ETA\s+(\S+)",
-                line
-            )
-            if m:
-                pct, size, speed, eta = m.groups()
-                if pipelined:
-                    await emit(events._ev_dl_progress(float(pct), size, speed, eta, idx, total))
+        try:
+            async for raw in proc.stdout:
+                if stopping():
+                    proc.terminate()
+                    break
+                line = raw.decode(errors="replace").rstrip()
+                if ytdlp._hit_cookie_wall(line):
+                    cookie_wall = True
+                _cw = cookies._maybe_flag_stale_cookies(line)
+                if _cw:
+                    await emit(events._ev_cookie_warning(_cw))
+                m = re.search(
+                    r"\[download\]\s+([\d.]+)%\s+of\s+(\S+)\s+at\s+(.+?)\s+ETA\s+(\S+)",
+                    line
+                )
+                if m:
+                    pct, size, speed, eta = m.groups()
+                    if pipelined:
+                        await emit(events._ev_dl_progress(float(pct), size, speed, eta, idx, total))
+                    else:
+                        await emit({"type": "progress", "pct": float(pct),
+                                    "size": size, "speed": speed, "eta": eta})
                 else:
-                    await emit({"type": "progress", "pct": float(pct),
-                                "size": size, "speed": speed, "eta": eta})
-            else:
-                merger = re.search(r'\[Merger\] Merging formats into "(.+?)"', line)
-                # Audio mode and section downloads have no merger — capture the
-                # destination line instead.
-                dest = re.search(r'\[download\] Destination: (.+)', line) if (is_audio or section) else None
-                already = re.search(r'\[download\] (.+?) has already been downloaded', line)
-                if merger:
-                    output_paths.add(merger.group(1))
-                elif dest:
-                    output_paths.add(dest.group(1).strip())
-                elif already:
-                    output_paths.add(already.group(1))
-                await emit(events._ev_log(line))
-        await proc.wait()
-    finally:
-        # Synchronous terminate first: a finally under a re-delivered anyio
-        # cancellation must not await before terminating (#87).
-        jobs._terminate_if_running(proc)
-        if job is not None and job.downloader is proc:
-            job.downloader = None
-        await proc.wait()
+                    merger = re.search(r'\[Merger\] Merging formats into "(.+?)"', line)
+                    # Audio mode and section downloads have no merger — capture the
+                    # destination line instead.
+                    dest = re.search(r'\[download\] Destination: (.+)', line) if (is_audio or section) else None
+                    already = re.search(r'\[download\] (.+?) has already been downloaded', line)
+                    if merger:
+                        output_paths.add(merger.group(1))
+                    elif dest:
+                        output_paths.add(dest.group(1).strip())
+                    elif already:
+                        output_paths.add(already.group(1))
+                    await emit(events._ev_log(line))
+            await proc.wait()
+        finally:
+            # Synchronous terminate first: a finally under a re-delivered anyio
+            # cancellation must not await before terminating (#87).
+            jobs._terminate_if_running(proc)
+            if job is not None and job.downloader is proc:
+                job.downloader = None
+            await proc.wait()
+
+        cancelled = (job.cancel.is_set() if job is not None else encode._cancel_requested.is_set()) or stopping()
+        if (proc.returncode != 0 and cookie_wall and not cancelled
+                and attempt < len(attempts) - 1):
+            await emit(events._ev_log("{}YouTube wants a signed-in viewer — retrying with cookies.".format(dl_label)))
+            continue
+        break
 
     if (job.cancel.is_set() if job is not None else encode._cancel_requested.is_set()) or stopping():
         return None   # user cancelled / pipeline aborted — not a download failure

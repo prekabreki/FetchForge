@@ -427,6 +427,59 @@ def _ytdlp_error_reason(stderr_text: str, returncode: int) -> str:
     return reason
 
 
+# #145: cookies are a fallback, never the first try. When yt-dlp is given
+# cookies it drops every client that does not support them, including
+# `visionos`, the only one that serves YouTube's high-bitrate HLS formats. So a
+# loaded cookies.txt silently cost public videos more than half their bitrate.
+# Every yt-dlp call therefore runs cookie-free first and retries with cookies
+# only when YouTube's refusal says it wants a signed-in viewer.
+_COOKIE_WALL_MARKERS = (
+    "sign in",                       # "Sign in to confirm your age / you're not a bot"
+    "--cookies",                     # "Use --cookies-from-browser or --cookies ..."
+    "members-only",
+    "join this channel",
+    "private video",
+    "inappropriate for some users",
+    "age-restricted",
+    "login required",
+)
+
+
+def _hit_cookie_wall(text: str) -> bool:
+    """True if a yt-dlp ``ERROR:`` line says the video needs a signed-in viewer.
+    Only ERROR lines count: a title or a WARNING mentioning "sign in" must not
+    trigger a retry."""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("ERROR:") and any(m in line.lower() for m in _COOKIE_WALL_MARKERS):
+            return True
+    return False
+
+
+def _cookie_attempts() -> list:
+    """Extra argv for each attempt: cookie-free first, then cookies if loaded."""
+    with_cookies = cookies.cookie_args()
+    return [[], with_cookies] if with_cookies else [[]]
+
+
+async def _run_probe(args: list, url: str):
+    """Run a captured yt-dlp probe (*args* without cookies or URL) cookie-free,
+    retrying once with cookies only on a cookie wall. Returns
+    ``(returncode, stdout, stderr)`` of the attempt that counts."""
+    attempts = _cookie_attempts()
+    for i, extra in enumerate(attempts):
+        proc = await asyncio.create_subprocess_exec(
+            *args, *extra, "--", url,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+        last = i == len(attempts) - 1
+        if proc.returncode == 0 or last or not _hit_cookie_wall(stderr.decode(errors="replace")):
+            return proc.returncode, stdout, stderr
+        logger.info("cookie wall for %s; retrying the probe with cookies", url)
+
+
 async def _get_formats(url: str) -> dict:
     args = [
         *get_ytdlp_argv(),
@@ -435,19 +488,11 @@ async def _get_formats(url: str) -> dict:
         "--no-playlist",
         *NODE_ARGS,
     ]
-    args += cookies.cookie_args()
-    args += ["--", url]
-
-    proc = await asyncio.create_subprocess_exec(
-        *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await proc.communicate()
-    if proc.returncode != 0:
+    returncode, stdout, stderr = await _run_probe(args, url)
+    if returncode != 0:
         # #67: never fail silently — an empty pair with no reason renders as two
         # blank dropdowns and hides bot checks, expired cookies, private videos.
-        reason = _ytdlp_error_reason(stderr.decode(errors="replace"), proc.returncode)
+        reason = _ytdlp_error_reason(stderr.decode(errors="replace"), returncode)
         logger.warning("format fetch failed for %s: %s", url, reason)
         return {"video_formats": [], "audio_formats": [], "error": reason}
 
