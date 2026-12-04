@@ -17,7 +17,7 @@ _internal/
 yt-dlp.exe
 
 # Sensitive — YouTube auth cookies, never commit
-cookies.txt
+cookies.txt*
 
 # Runtime artifacts (preserved locally, not pushed)
 history.json
