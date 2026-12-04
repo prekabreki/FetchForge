@@ -694,6 +694,30 @@ class TestGetFormatsFailure(unittest.TestCase):
         self.assertTrue(audio[2]["label"].startswith("Spanish (Spain) · opus"))
         self.assertEqual(audio[2]["language"], "es")
 
+    def test_hls_format_without_size_gets_an_estimated_label_only(self):
+        """#144: an HLS format has tbr but no filesize. Its label shows a ~size
+        from tbr x duration; its "filesize" stays 0 (it becomes expected_size)."""
+        payload = json.dumps({"duration": 109594, "formats": [
+            {"format_id": "617", "ext": "mp4", "vcodec": "vp09.00.41.08", "acodec": "none",
+             "height": 1080, "fps": 60, "tbr": 7546.919},
+            {"format_id": "303", "ext": "webm", "vcodec": "vp9", "acodec": "none",
+             "height": 1080, "fps": 60, "tbr": 3191.252, "filesize": 43716000000},
+        ]})
+        out = self._run("print({!r})".format(payload))
+        by_id = {f["id"]: f for f in out["video_formats"]}
+        self.assertEqual(by_id["617"]["label"], "1080p60 ~7546k (~96.3GB)")
+        self.assertEqual(by_id["617"]["filesize"], 0)
+        self.assertEqual(by_id["303"]["label"], "1080p60 ~3191k (40.7GB)")
+        self.assertEqual(by_id["303"]["filesize"], 43716000000)
+
+    def test_no_estimate_without_duration(self):
+        payload = json.dumps({"formats": [
+            {"format_id": "617", "ext": "mp4", "vcodec": "vp9", "acodec": "none",
+             "height": 1080, "fps": 60, "tbr": 7546.919},
+        ]})
+        out = self._run("print({!r})".format(payload))
+        self.assertEqual(out["video_formats"][0]["label"], "1080p60 ~7546k")
+
     def test_reason_is_trimmed(self):
         reason = ytdlp._ytdlp_error_reason("ERROR: " + "x" * 5000, 1)
         self.assertEqual(len(reason), ytdlp._YTDLP_REASON_MAX)
