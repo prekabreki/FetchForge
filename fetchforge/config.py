@@ -39,7 +39,9 @@ STATIC_FILES = {
 
 COOKIES_PATH = STATE_DIR / "cookies.txt"
 
-# Intermediate webm/mkv — cleared weekly. Override with FETCHFORGE_CACHE_DIR
+# Intermediate webm/mkv. Nothing prunes this dir: process_item deletes a file
+# after a successful encode when delete_cache is on, and anything else stays
+# until removed by hand. Override with FETCHFORGE_CACHE_DIR
 # (the legacy BOP_CACHE_DIR is still honored so existing overrides don't break).
 _cache_override = os.getenv("FETCHFORGE_CACHE_DIR") or os.getenv("BOP_CACHE_DIR")
 if _cache_override:
